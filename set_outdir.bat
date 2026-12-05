@@ -1,6 +1,4 @@
 @echo off
-rem Choose the folder where translated files are saved (stored in config.ini).
-rem Cancel the dialog to keep the current folder or reset it to "same folder as the PDF".
 setlocal
 chcp 65001 >nul
 if not exist "%~dp0.venv\Scripts\python.exe" (

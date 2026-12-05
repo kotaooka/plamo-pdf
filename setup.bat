@@ -1,16 +1,10 @@
 @echo off
-rem plamo-pdf setup: double-click this file once.
-rem   1. creates .venv and installs Python packages
-rem   2. finds llama-server (or downloads llama.cpp from GitHub)
-rem   3. downloads the model and translates one sentence as a test
-rem Non-interactive: setup.bat 8b   /  setup.bat 0.8b  /  setup.bat 8b 0.8b
 setlocal
 cd /d "%~dp0"
 chcp 65001 >nul
 echo === plamo-pdf setup ===
 echo.
 
-rem ---- 1. Python 3.10+
 set "PY="
 py -3 -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>nul && set "PY=py -3"
 if not defined PY python -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>nul && set "PY=python"
@@ -27,7 +21,6 @@ if not exist ".venv\Scripts\python.exe" (
 echo [1/3] Installing Python packages ...
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r requirements.txt || goto :fail
 
-rem ---- 2. choose model
 if not "%~1"=="" (
   set "MODELS=%*"
   set "DEF=%~1"
@@ -51,7 +44,6 @@ if errorlevel 3 (
 )
 
 :run
-rem ---- 3. llama-server + model + test translation
 for %%m in (%MODELS%) do (
   echo.
   echo [2/3] Preparing llama-server and model %%m ...

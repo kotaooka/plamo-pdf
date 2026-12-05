@@ -37,24 +37,20 @@ from pathlib import Path
 from typing import NamedTuple
 
 try:
-    import pymupdf  # PyMuPDF
+    import pymupdf
 except ImportError:
     sys.exit("pymupdf がありません。先に  pip install -r requirements.txt  を実行してください。")
 
-# 選べるモデル（Hugging Face のリポジトリ, ファイル名）
 MODELS = {
-    "8b": ("pfnet/plamo-3-translate-8b-GGUF", "plamo-3-translate-8b-Q4_K_M.gguf"),      # 4.9 GB, VRAM 約6.5 GB
-    "0.8b": ("pfnet/plamo-3-translate-0.8b-GGUF", "plamo-3-translate-0.8b-Q4_K_M.gguf"),  # 0.6 GB, VRAM 約1 GB
+    "8b": ("pfnet/plamo-3-translate-8b-GGUF", "plamo-3-translate-8b-Q4_K_M.gguf"),
+    "0.8b": ("pfnet/plamo-3-translate-0.8b-GGUF", "plamo-3-translate-0.8b-Q4_K_M.gguf"),
 }
 DEFAULT_MODEL = "8b"
 MODELS_DIR = Path(os.environ.get("PLAMO_PDF_MODELS", Path.home() / ".cache" / "plamo-pdf"))
 
-# 参考文献の見出し（ここ以降は既定で翻訳しない）
 REF_HEAD = re.compile(r"^\s*(\d+\.?\s*)?(references|bibliography|参考文献|引用文献)\s*$", re.I)
-# 見出しのない文献リストの先頭（APS系など）: "[1] J. Meixner and ..." / "[1] A. B. Smith, ..."
 REF_FIRST = re.compile(r"^\s*\[1\]\s+(?:[A-Z][a-z]?\.\s*-?\s*)+[A-Z]")
 REF_ITEM = re.compile(r"^\s*\[\d+\]\s+(?:[A-Z][a-z]?\.\s*-?\s*)+[A-Z]")
-# 分離アクセント（´ ` ¨ ˇ ˜）→ 結合文字
 ACCENT = {"\u00b4": "\u0301", "`": "\u0300", "\u00a8": "\u0308", "\u02c7": "\u030c", "\u02dc": "\u0303"}
 
 
@@ -80,21 +76,19 @@ def reading_order(blocks, width):
     return out
 
 
-# ---------------------------------------------------------------- PDF抽出
 class Para(NamedTuple):
     """1段落（= PDF の1テキストブロック）。レイアウト置き換え用に位置と書式も持つ"""
     text: str
-    rect: tuple       # (x0, y0, x1, y1) [pt]
-    size: float       # 主な文字サイズ [pt]
-    color: str        # 主な文字色 "#rrggbb"
-    bold: bool        # 太字が主か
-    horizontal: bool  # すべての行が横書き（回転していない）か
-    center: bool      # ページ中央にそろえた1〜2行のブロック（タイトルなど）か
-    table: bool       # 表の行（同じ高さに4つ以上の行が横に並ぶ）か。訳さない
-    leading: float    # 元の行送り ÷ 文字サイズ（訳文もできるだけこの行間で組む）
+    rect: tuple
+    size: float
+    color: str
+    bold: bool
+    horizontal: bool
+    center: bool
+    table: bool
+    leading: float
 
 
-# 箇条書き・選択肢の行頭: "(A)" "(1)" "a)" "2." "•" など（後ろは空白か行末）
 LIST_MARK = re.compile(r"^\s*(?:\([A-Za-z0-9]{1,3}\)|[A-Za-z0-9]{1,3}[.)]|[•●▪◦‣\-–])(?=\s|$)")
 
 
@@ -141,8 +135,6 @@ def split_block(d: dict, page_width: float):
     for prev, row in zip(rows, rows[1:]):
         prev_text = prev["text"].strip()
         mark_only = LIST_MARK.match(prev_text) and not LIST_MARK.sub("", prev_text).strip()
-        # 行頭記号の行で切るのは、前の行が文末で終わるか短いとき、または前の項目も行頭記号で始まるとき
-        # （本文の途中で行頭に来た "1." と区別する）
         new_item = LIST_MARK.match(row["text"]) and (
             re.search(r"[.?!:)\"”]$", prev_text) or prev["bbox"][2] - prev["bbox"][0] < width * 0.8
             or LIST_MARK.match(segs[-1][0]["text"]))
@@ -158,7 +150,6 @@ def split_block(d: dict, page_width: float):
         bb = (min(r["bbox"][0] for r in seg), min(r["bbox"][1] for r in seg),
               max(r["bbox"][2] for r in seg), max(r["bbox"][3] for r in seg))
         ids = {id(l) for l in lines}
-        # 文字は MuPDF の行の順のまま（行の並べ替えで分数の分子などの位置が変わらないように）
         text = "\n".join(line_text(l) for l in d["lines"] if id(l) in ids)
         out.append({"bbox": bb, "lines": lines, "text": text})
     return out
@@ -193,14 +184,11 @@ def block_style(d: dict, page_width: float):
         return 10.0, "#000000", False, horizontal, False, False, 1.25
     x0, _, x1, _ = d["bbox"]
     rows = block_rows(d["lines"])
-    # 1〜2行の各行がページ中央にそろっている（2行段落の短い最終行は左寄りなので除かれる）
-    # 本文幅いっぱいの2行段落も各行が中央に来るので、行が短いか、行の幅がそろっていない（＝中央寄せ）ときだけ
     widths = [r["bbox"][2] - r["bbox"][0] for r in rows]
     center = (len(rows) <= 2 and x1 - x0 < page_width * 0.8 and all(
         abs((r["bbox"][0] + r["bbox"][2]) / 2 - page_width / 2) < page_width * 0.02 for r in rows)
         and (max(widths) < page_width * 0.55 or min(widths) < max(widths) * 0.9))
     main_size = size.most_common(1)[0][0]
-    # 行送り = 隣り合う行の下端の間隔の中央値。1行だけなら行の高さから
     steps = sorted(b["bbox"][3] - a["bbox"][3] for a, b in zip(rows, rows[1:]))
     pitch = steps[len(steps) // 2] if steps else rows[0]["bbox"][3] - rows[0]["bbox"][1]
     leading = min(max(pitch / main_size, 1.15), 2.2) if main_size else 1.25
@@ -215,16 +203,12 @@ def extract_blocks(pdf_path: Path, keep_refs: bool):
     pages = []
     for page in doc:
         h, w = page.rect.height, page.rect.width
-        # テキストブロックを段落（選択肢・表題の行など）に分け、blocks 形式のタプル
-        # (x0, y0, x1, y1, text, 番号, 0) にして読み順を決める。画像ブロックは除外
-        # 分けなかったブロックの文字は従来どおり blocks 形式から取る（同じ TextPage ならブロック番号が一致する）
         tp = page.get_textpage()
         block_text = {b[5]: b[4] for b in page.get_text("blocks", textpage=tp)}
         segs, tuples = [], []
         for d in page.get_text("dict", textpage=tp)["blocks"]:
             if d["type"] != 0:
                 continue
-            # 空白だけの行（Word 由来の PDF に多い）で枠が上下に広がり、訳文の位置がずれるので除く
             lines = [l for l in d.get("lines", []) if line_text(l).strip()]
             if not lines:
                 continue
@@ -237,17 +221,15 @@ def extract_blocks(pdf_path: Path, keep_refs: bool):
                 segs.append(s)
         blocks = []
         for b, col in reading_order(tuples, w):
-            # ページ上下 8% にあるブロックはヘッダー・フッター候補
             edge = b[3] < h * 0.08 or b[1] > h * 0.92
             style = block_style(segs[b[5]], w)
             blocks.append((b[4], edge, b[1], col, (b[0], b[1], b[2], b[3]), style))
         pages.append(blocks)
 
-    # 上下端で全ページ的に繰り返すヘッダー・フッター（ページ番号含む）を除去
     def norm(t):
         return re.sub(r"\d+", "#", t.strip())
 
-    cnt = Counter(t for blks in pages for t in {norm(b[0]) for b in blks if b[1]})  # 1ページ1回まで数える
+    cnt = Counter(t for blks in pages for t in {norm(b[0]) for b in blks if b[1]})
     th = max(2, len(pages) // 2)
 
     result = []
@@ -259,14 +241,11 @@ def extract_blocks(pdf_path: Path, keep_refs: bool):
             text = clean(t)
             if text:
                 items.append((text, y0, col, Para(text, rect, *style)))
-        # 参考文献の開始位置を探す。そこから下で、同じ段かそれより後ろの段にあるブロックは文献とみなす。
-        # （左段の途中から始まる場合: 両段とも下は文献。右段から始まる場合: 左段は本文のまま）
         ref = None
         if not keep_refs:
             ref = next(((y0, col) for text, y0, col, _ in items
                         if REF_HEAD.match(text) or REF_FIRST.match(text)), None)
         if ref:
-            # 後ろの段では、文献番号で始まるブロック（"[10] L. Evans, ..."）が開始位置より上にあればそこから切る
             cut = {ref[1]: ref[0]}
             for text, y0, col, _ in items:
                 if col > ref[1] and REF_ITEM.match(text):
@@ -281,12 +260,11 @@ def extract_blocks(pdf_path: Path, keep_refs: bool):
 def clean(t: str) -> str:
     """合字・分離アクセント・制御文字の正規化、行末ハイフネーションの結合・改行の連結"""
     t = t.replace("­", "")
-    # TeX由来の分離アクセント "V´aclav" → "Václav"（NFKC より先に。NFKC は ´ を空白+結合文字にする）
     t = re.sub("[" + "".join(ACCENT) + r"]\s?([A-Za-z])",
                lambda m: unicodedata.normalize("NFC", m.group(1) + ACCENT[m.group(0)[0]]), t)
-    t = unicodedata.normalize("NFKC", t)  # ﬁ ﬂ などの合字を分解
-    t = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", t)  # 数式フォント由来の制御文字
-    t = re.sub(r"(\w)-\n(\w)", r"\1\2", t)  # hyphen-\nation → hyphenation
+    t = unicodedata.normalize("NFKC", t)
+    t = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", t)
+    t = re.sub(r"(\w)-\n(\w)", r"\1\2", t)
     t = re.sub(r"\s*\n\s*", " ", t)
     t = re.sub(r"\s{2,}", " ", t)
     return t.strip()
@@ -295,7 +273,7 @@ def clean(t: str) -> str:
 def should_translate(text: str, short_ok: bool = False) -> bool:
     """数式・数値表・短すぎる断片は訳さない。選択肢・箇条書き（"(A) clear"）と、
     short_ok（中央そろえの表題 "Reading" など）は1語でも訳す"""
-    if re.fullmatch(r"\s*(\S+@\S+\.\S+|https?://\S+|www\.\S+)\s*", text):  # メールアドレス・URL
+    if re.fullmatch(r"\s*(\S+@\S+\.\S+|https?://\S+|www\.\S+)\s*", text):
         return False
     letters = sum(c.isalpha() for c in text)
     if short_ok and letters >= 3 and letters / max(len(text), 1) >= 0.5:
@@ -311,14 +289,13 @@ def should_translate(text: str, short_ok: bool = False) -> bool:
     return True
 
 
-# ---------------------------------------------------------------- 翻訳
 class Translator:
     def __init__(self, url, target, source, form, use_context, timeout):
         self.url = url.rstrip("/") + "/v1/chat/completions"
         self.target, self.source, self.form = target, source, form
         self.use_context = use_context
         self.timeout = timeout
-        self.prev = None  # 直前の原文段落（文脈として渡す）
+        self.prev = None
 
     def __call__(self, text: str) -> str:
         kw = {"target_lang": self.target}
@@ -354,7 +331,6 @@ class Translator:
                 time.sleep(3)
 
 
-# ---------------------------------------------------------------- HTML出力
 CSS = """
 body{font-family:system-ui,'Noto Sans JP',sans-serif;margin:0;background:#fafafa;color:#222;line-height:1.75}
 header{position:sticky;top:0;background:#fff;border-bottom:1px solid #ddd;padding:8px 14px;z-index:1;
@@ -403,14 +379,10 @@ def write_html(out: Path, title: str, items):
     out.write_text("".join(parts), encoding="utf-8")
 
 
-# ---------------------------------------------------------------- PDF出力（元のレイアウトのまま置き換え）
-# Windows 標準の日本語フォント（上ほど優先）。本文は明朝、太字の見出しはゴシックにする
 BODY_FONTS = ["BIZ-UDMinchoM.ttc", "yumin.ttf", "msmincho.ttc"]
 BOLD_FONTS = ["BIZ-UDGothicB.ttc", "YuGothB.ttc", "meiryob.ttc", "BIZ-UDGothicR.ttc", "msgothic.ttc"]
-# 英数字用の欧文フォント。BIZ UD明朝などは英数字が等幅で、論文中の英単語・数値が間延びするため
 LATIN_FONTS = ["times.ttf"]
 LATIN_BOLD_FONTS = ["arialbd.ttf", "timesbd.ttf"]
-# 欧文フォントで組む部分（英数字・記号・ラテン拡張・ギリシャ文字の並び。間の半角スペースも含める）
 LATIN_RUN = re.compile(r"[\x21-\x7eÀ-ɏͰ-Ͽ]+(?: +[\x21-\x7eÀ-ɏͰ-Ͽ]+)*")
 
 
@@ -439,7 +411,7 @@ class PdfFonts:
             if not p.exists():
                 sys.exit(f"--pdf-font のフォントファイルがありません: {p}")
             body = bold = p
-            latin = latin_bold = None  # 指定されたフォントで英数字も組む
+            latin = latin_bold = None
         else:
             body, bold = find_font(BODY_FONTS), find_font(BOLD_FONTS)
             bold = bold or body
@@ -455,13 +427,12 @@ class PdfFonts:
                     added.add(f.parent)
                 css.append(f"@font-face{{font-family:{fam};src:url({f.name})}}")
         self.has_body, self.has_bold = body is not None, bold is not None
-        self.bold_is_body = bold == body  # 太字用の書体が無い → font-weight で太らせる
+        self.bold_is_body = bold == body
         self.css = "".join(css)
         self.name = body.name if body else "PyMuPDF 内蔵フォント"
 
     def html(self, p: Para, text: str, leading: float = 1.25) -> str:
         fam = "jbold" if p.bold and self.has_bold else "jbody" if self.has_body else None
-        # 両端揃えは半角スペースだけを広げるので、和文では英単語の前後が大きく空く。左揃えにする
         style = [f"font-size:{p.size:.2f}pt", f"color:{p.color}", f"line-height:{leading:.2f}", "margin:0",
                  "text-align:" + ("center" if p.center else "left")]
         if fam:
@@ -471,7 +442,6 @@ class PdfFonts:
         lfam = ("lbold" if self.has_latin_bold else None) if fam == "jbold" else (
             "lbody" if self.has_latin else None)
         if lfam:
-            # 英数字の並びだけ欧文フォントにする（MuPDF は CSS の font-family を字ごとに切り替えないため span で分ける）
             body = LATIN_RUN.sub(lambda m: f"\0{m.group(0)}\1", text)
             body = html.escape(body).replace("\0", f"<span style='font-family:{lfam}'>").replace("\1", "</span>")
         else:
@@ -481,7 +451,6 @@ class PdfFonts:
 
 def page_obstacles(page) -> list:
     """訳文の枠を伸ばすときにぶつかってはいけないもの（元の文字ブロック・画像・線画）の矩形"""
-    # ブロックではなく行単位で見る（1ブロックを選択肢・表題の行ごとに分けて訳すので、同じブロックの次の行も障害物）
     rects = [pymupdf.Rect(l["bbox"]) for b in page.get_text("dict")["blocks"] if b["type"] == 0
              for l in b["lines"]]
     for d in page.get_drawings():
@@ -520,19 +489,15 @@ def write_pdf(src_pdf: Path, out: Path, items, fonts: PdfFonts, dual: Path | Non
     doc = pymupdf.open(src_pdf)
     by_page = {}
     for pno, p, dst in items:
-        if dst is not None and p.horizontal:  # 回転した文字（図の軸ラベルなど）は原文のまま
+        if dst is not None and p.horizontal:
             by_page.setdefault(pno, []).append((p, dst))
 
-    # 訳文を1段落1ページの作業用PDFに組む。page.insert_htmlbox を段落ごとに呼ぶと
-    # 日本語フォント（数 MB）が段落の数だけ埋め込まれるので、1つの DocumentWriter にまとめて
-    # フォントを共有させ、show_pdf_page で元のページへ貼る（同じ作業用PDFからの貼り付けはフォントを使い回す）
     buf = io.BytesIO()
     writer = pymupdf.DocumentWriter(buf)
     css = "body{margin:1px}" + fonts.css
     placed, shrunk = [], 0
 
     def fit(story, r):
-        # 枠を広げて収まる倍率を探す（= 文字を縮める倍率の逆数）。長い単語も枠からはみ出させない
         story.reset()
         return story.fit_scale(pymupdf.Rect(0, 0, r.width, r.height), scale_min=1,
                                flags=pymupdf.mupdf.FZ_PLACE_STORY_FLAG_NO_OVERFLOW)
@@ -543,15 +508,10 @@ def write_pdf(src_pdf: Path, out: Path, items, fonts: PdfFonts, dual: Path | Non
         for p, dst in paras:
             r = pymupdf.Rect(p.rect)
             if p.center:
-                # 中央そろえの表題は、訳文が長くなっても左右の余白まで広げて1行に収める
                 cx, pw = (r.x0 + r.x1) / 2, page.rect.width
                 half = max(r.width / 2, min(cx - pw * 0.08, pw * 0.92 - cx))
                 r = pymupdf.Rect(cx - half, r.y0, cx + half, r.y1)
-            # まず元の行送りで組み、収まらなければ行間を詰めてから（下へ伸ばす・縮める）
             lead = p.leading
-            # 1行の枠は和文1行（文字サイズ×行送り）より低いことがあり、それだけで縮小されて
-            # 選択肢ごとに文字の大きさがばらつくので、少なくとも1行分の高さにする
-            # （ただし下の行には重ねない）
             need = r.y0 + p.size * max(lead, 1.25) + 2
             if need > r.y1:
                 if obstacles is None:
@@ -564,7 +524,6 @@ def write_pdf(src_pdf: Path, out: Path, items, fonts: PdfFonts, dual: Path | Non
                 story = pymupdf.Story(html=fonts.html(p, dst, lead), user_css=css, archive=fonts.archive)
                 f = fit(story, r)
             if f.parameter > 1.02 and not page.rotation and not p.center and LIST_MARK.match(p.text):
-                # 選択肢・箇条書きは、右の空き（本文の右端まで）へ枠を伸ばして1行に収める
                 if obstacles is None:
                     obstacles = page_obstacles(page)
                 right = room_right(r, obstacles, text_right_edge(page))
@@ -574,7 +533,6 @@ def write_pdf(src_pdf: Path, out: Path, items, fonts: PdfFonts, dual: Path | Non
                     if f2.parameter < f.parameter:
                         r, f = r2, f2
             if f.parameter > 1.02 and not page.rotation:
-                # 収まらないときは、下にある空き（次の段落・図・罫線まで）へ枠を伸ばして縮小を抑える
                 if obstacles is None:
                     obstacles = page_obstacles(page)
                 bottom = room_below(r, obstacles, page.rect.height * 0.94)
@@ -582,7 +540,6 @@ def write_pdf(src_pdf: Path, out: Path, items, fonts: PdfFonts, dual: Path | Non
                     r2 = pymupdf.Rect(r.x0, r.y0, r.x1, bottom)
                     f2 = fit(story, r2)
                     if f2.parameter < f.parameter:
-                        # 使った高さまで枠を縮める（文字の倍率は変えない）
                         used = max(f2.filled[3] / f2.parameter, r.height)
                         r = pymupdf.Rect(r.x0, r.y0, r.x1, min(r.y0 + used + 1, bottom))
                         f = fit(story, r)
@@ -598,16 +555,14 @@ def write_pdf(src_pdf: Path, out: Path, items, fonts: PdfFonts, dual: Path | Non
     layer = pymupdf.open("pdf", buf.getvalue()) if placed else None
 
     for pno, paras in by_page.items():
-        # 抽出した座標も注釈・show_pdf_page も回転前のページ座標なので、/Rotate 付きのページもそのまま扱える
         page = doc[pno - 1]
         for p, _ in paras:
             page.add_redact_annot(pymupdf.Rect(p.rect), fill=False)
-        # 文字だけ消す。画像・線画（図・表の罫線・背景色）は残す
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
                               graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
     for k, (pno, r) in enumerate(placed):
         doc[pno - 1].show_pdf_page(r, layer, k)
-    doc.subset_fonts()  # 日本語フォントは数 MB あるので使った字だけ埋め込む
+    doc.subset_fonts()
     doc.save(out, garbage=3, deflate=True)
     if shrunk:
         print(f"  {shrunk} 段落は訳文が長く、文字を 75% 未満に縮めて収めました")
@@ -623,7 +578,6 @@ def write_pdf(src_pdf: Path, out: Path, items, fonts: PdfFonts, dual: Path | Non
         dd.save(dual, garbage=3, deflate=True)
 
 
-# ---------------------------------------------------------------- llama-server の用意
 def find_server(explicit: str | None) -> Path | None:
     """llama-server を探す: --server → 環境変数 LLAMA_SERVER → PATH → --setup で入れた版
     → LM Studio 同梱版（CUDA 優先・新しい順）"""
@@ -683,7 +637,6 @@ def resolve_model(name: str) -> Path:
     if key not in MODELS:
         sys.exit(f"--model は {' / '.join(MODELS)} か .gguf ファイルのパスで指定してください: {name}")
     repo, fname = MODELS[key]
-    # 既にある場所を優先（このツールの保存先 → LM Studio のモデルフォルダ）
     for cand in (MODELS_DIR / fname, Path.home() / ".lmstudio" / "models" / repo / fname):
         if cand.exists():
             return cand
@@ -763,7 +716,6 @@ class Server:
         self.proc = None
 
 
-# ---------------------------------------------------------------- メイン
 FORMATS = ("html", "pdf", "dual")
 
 
@@ -826,7 +778,6 @@ def translate_pdf(pdf: Path, a, model_tag: str, fonts: "PdfFonts | None") -> lis
         sys.exit(f"出力先が入力PDFと同じになります: {pdf}")
     cache_path = cache_path_for(pdf, a.to)
     cache = {}
-    # 以前の版は出力先に *.ja.cache.json を作っていた。あれば読み込んで引き継ぐ
     for c in (base.with_name(base.name + ".cache.json"), cache_path):
         if c.exists():
             try:
@@ -839,7 +790,7 @@ def translate_pdf(pdf: Path, a, model_tag: str, fonts: "PdfFonts | None") -> lis
     print(f"{pdf.name}: {len(pages)}ページ / {total}段落")
 
     tr = Translator(a.url, a.to, a.src or None, a.form, not a.no_context, a.timeout)
-    items, done, t0 = [], 0, time.time()  # items: (ページ番号, Para, 訳文 or None)
+    items, done, t0 = [], 0, time.time()
     title = f"{pdf.stem}（{model_tag}）"
 
     def save_html():
@@ -853,7 +804,7 @@ def translate_pdf(pdf: Path, a, model_tag: str, fonts: "PdfFonts | None") -> lis
                 if p.table or not should_translate(text, short_ok=p.center and p.horizontal):
                     items.append((pno, p, None))
                     continue
-                key = f"{model_tag}|{a.to}|{a.form}|{text}"  # モデル・訳先言語・文体が変わったら訳し直す
+                key = f"{model_tag}|{a.to}|{a.form}|{text}"
                 if key in cache:
                     dst = cache[key]
                     tr.prev = text
@@ -865,16 +816,14 @@ def translate_pdf(pdf: Path, a, model_tag: str, fonts: "PdfFonts | None") -> lis
                 el = time.time() - t0
                 print(f"\r  {done}/{total} 段落  経過 {el:5.0f} s", end="", flush=True)
             if "html" in formats:
-                save_html()  # ページごとに途中保存
+                save_html()
     finally:
-        # 中断したときも、そこまでの訳で出力する（PDF は訳していない段落が原文のまま残る）
         print()
         written = []
         if "html" in formats:
             save_html()
             written.append(("html", outs["html"]))
         if "pdf" in formats or "dual" in formats:
-            # 見開きだけ欲しいときは、置き換えPDFを作業用の名前で作って後で消す
             rep = outs["pdf"] if "pdf" in formats else base.with_name(base.name + ".tmp.pdf")
             write_pdf(pdf, rep, items, fonts or PdfFonts(a.pdf_font),
                       outs["dual"] if "dual" in formats else None)
@@ -920,7 +869,7 @@ def install_llama_cpp(dest_root: Path = None) -> Path:
     exe = next(dest.rglob("llama-server.exe"), None)
     if not exe:
         sys.exit(f"展開したフォルダに llama-server.exe がありません: {dest}")
-    if exe.parent != dest:  # zip 内にフォルダがある場合に備えて cudart の DLL を同じ場所へ
+    if exe.parent != dest:
         for dll in dest.glob("*.dll"):
             dll.replace(exe.parent / dll.name)
     return exe
@@ -948,7 +897,6 @@ def setup(a):
     print("セットアップ完了")
 
 
-# ---------------------------------------------------------------- 設定ファイル（config.ini）
 CONFIG = Path(__file__).resolve().parent / "config.ini"
 CONFIG_SECTION = "plamo-pdf"
 CONFIG_TEMPLATE = f"""\
@@ -978,7 +926,7 @@ def read_config_text() -> str:
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return raw.decode("cp932")  # メモ帳で ANSI 保存された場合
+        return raw.decode("cp932")
 
 
 def load_config(ap: argparse.ArgumentParser):
@@ -1045,11 +993,11 @@ def choose_out_dir(current: str | None):
         from tkinter import filedialog
         root = tk.Tk()
         root.withdraw()
-        root.attributes("-topmost", True)  # ダイアログがコンソールの裏に隠れないように
+        root.attributes("-topmost", True)
         d = filedialog.askdirectory(title="翻訳結果の保存先フォルダを選んでください",
                                     initialdir=str(start if start.is_dir() else Path.home()), mustexist=False)
         root.destroy()
-    except Exception:  # tkinter が無い・画面が無い環境では入力で受け付ける
+    except Exception:
         d = input("保存先フォルダのパス（空 Enter でキャンセル）: ").strip().strip('"')
     if not d:
         ans = input("保存先を「PDF と同じフォルダ」に戻しますか？ [y/N]: ").strip().lower()
@@ -1066,14 +1014,14 @@ def choose_out_dir(current: str | None):
 
 def open_file(p: Path):
     if hasattr(os, "startfile"):
-        os.startfile(p)  # 既定のアプリで開く（PDF は PDF ビューアー、HTML はブラウザ）
+        os.startfile(p)
     else:
         import webbrowser
         webbrowser.open(p.resolve().as_uri())
 
 
 def main():
-    for s in (sys.stdout, sys.stderr):  # cp932 のコンソールで表示できない文字があっても落ちないように
+    for s in (sys.stdout, sys.stderr):
         s.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description="PLaMo 3 Translate で論文PDFを対訳HTML・日本語PDFにする")
     ap.add_argument("pdf", type=Path, nargs="*", help="翻訳するPDF（複数可）")
@@ -1102,7 +1050,6 @@ def main():
                     help="終わったら開くファイル html / pdf / dual（カンマ区切り）または none（既定 pdf）")
     ap.add_argument("--no-open", dest="open", action="store_const", const="none", help="何も開かない")
     if not CONFIG.exists():
-        # 設定ファイルのひな形を作っておく（出力形式・開くファイルなどを書き換えられるように）
         try:
             CONFIG.write_text(CONFIG_TEMPLATE, encoding="utf-8")
             print(f"設定ファイルを作りました: {CONFIG}")
@@ -1124,7 +1071,7 @@ def main():
     for p in a.pdf:
         if not p.exists():
             sys.exit(f"ファイルがありません: {p}")
-    formats = parse_formats(a.format)  # サーバー起動前に書式の誤りを知らせる
+    formats = parse_formats(a.format)
     fonts = PdfFonts(a.pdf_font) if {"pdf", "dual"} & set(formats) else None
     if fonts:
         print(f"PDF の日本語フォント: {fonts.name}")
