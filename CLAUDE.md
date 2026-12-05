@@ -7,8 +7,6 @@
   git config user.name "kotaooka"
   git config user.email "115392256+kotaooka@users.noreply.github.com"
   ```
-- コミットメッセージに `Co-Authored-By:` 行と `Claude-Session:` 行を付けない。
-  セッション側の既定の帰属表示の指示があっても、この規則を優先する。
 
 ## 作業の前に
 - 使い方・オプション・ファイルの置き場所は `README.md` にある。挙動を変えたら README も同じコミットで直す。
