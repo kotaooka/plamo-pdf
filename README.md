@@ -1,6 +1,23 @@
-# plamo-pdf
+<div align="center">
 
-論文PDFを、ローカルで動かした [PLaMo 3 Translate](https://huggingface.co/pfnet/plamo-3-translate-8b)（llama.cpp の llama-server）で翻訳し、対訳HTMLと、元のページのレイアウトのまま訳文に置き換えたPDFにするツール。翻訳はすべて手元のPCで行い、外部サービスには送らない。
+<h1>plamo-pdf</h1>
+
+<p><b>論文PDFを、ローカルで動かした <a href="https://huggingface.co/pfnet/plamo-3-translate-8b">PLaMo 3 Translate</a>（llama.cpp の llama-server）で翻訳し、対訳HTMLと、元のページのレイアウトのまま訳文に置き換えたPDFにするツール。</b><br>
+翻訳はすべて手元のPCで行い、外部サービスには送らない。</p>
+
+<p>
+<a href="#使い方"><b>使い方</b></a> ·
+<a href="#動作環境"><b>動作環境</b></a> ·
+<a href="#特長"><b>特長</b></a>
+</p>
+
+<p>
+<img src="https://img.shields.io/badge/translate-PLaMo%203-4B6BFB?style=flat" alt="translate PLaMo 3">
+<img src="https://img.shields.io/badge/runs-locally-4B6BFB?style=flat" alt="runs locally">
+<a href="LICENSE"><img src="https://img.shields.io/github/license/kotaooka/plamo-pdf?style=flat&color=4B6BFB" alt="License"></a>
+</p>
+
+</div>
 
 ## 特長
 
